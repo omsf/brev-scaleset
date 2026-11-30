@@ -34,8 +34,16 @@ complete. Every five minutes a sweep re-derives the real state:
    that job is still queued or running.
 3. Anything finished gets stopped.
 
-The job ID in the instance name is the key everything reconciles on, which is
-why there is no database.
+The job ID in the instance name is the key everything reconciles on. The only
+state kept is which jobs have instances and which repository each belongs to —
+one SQLite row per in-flight job, in the file given by `-db`.
+
+That row does two jobs: it is the dedup (the insert is the lock, so a
+redelivered `queued` event loses the race rather than starting a second
+instance), and it gives the sweep the repository it needs to ask GitHub about an
+instance it finds in brev. Both survive a restart, which matters because
+deploying somewhere that reschedules the process would otherwise orphan a
+running instance.
 
 ### Webhook actions
 
@@ -82,6 +90,7 @@ pixi run go run . \
 | `-token` | `$GITHUB_TOKEN` | GitHub API token |
 | `-label` | `brev` | only jobs with this runner label get an instance |
 | `-type` | `g5.xlarge` | Brev instance type(s), comma separated for fallback |
+| `-db` | `brev-scaleset.db` | SQLite state file |
 
 The webhook endpoint is `POST /webhook`.
 
@@ -125,21 +134,44 @@ The job itself stays queued either way. Cancelling the run is the only way to
 clear it, and it is not done automatically because it would also kill sibling
 jobs in the same run.
 
+## Persistence
+
+The state file is one small SQLite table, written with
+[`modernc.org/sqlite`](https://github.com/modernc-org/sqlite) — pure Go, so
+cross-compiling for linux/amd64 needs no C toolchain.
+
+```sql
+CREATE TABLE instances (
+  job_id  INTEGER PRIMARY KEY,
+  repo    TEXT    NOT NULL,   -- "owner/name"
+  started INTEGER NOT NULL    -- unix seconds
+);
+```
+
+**On fly.io this needs a volume.** Machine root filesystems are ephemeral, so
+without one the database is lost on every deploy and the restart protection
+does nothing. Volumes are pinned to a single machine and region, which is fine
+here: a webhook receiver that provisions per delivery wants one instance
+anyway, since two would each dedup deliveries independently and race to create
+the same runner.
+
 ## Limitations
 
-- **Restarts lose track of running instances.** The job-to-repository mapping is
-  in memory, so after a restart the sweep finds `brev-job-*` instances it cannot
-  identify and logs them rather than stopping them. Teardown via the `completed`
-  webhook still works across restarts.
 - **A missed `queued` webhook is not recovered.** The sweep handles finished
   jobs, not missing ones. The job sits visibly queued.
+- **A `brev create` that fails after the instance exists leaves the record in
+  place** until the sweep finds and stops the instance, or drops the record
+  after 20 minutes if nothing was ever created. Both are intentional: the two
+  cases are indistinguishable from here, and keeping the record is what lets
+  the sweep clean up an orphan.
 - **Only `linux-x64` runners.** The startup script fetches the `linux-x64`
   actions-runner build unconditionally.
 - **Runner group is hardcoded** to `1` (Default), and the runner version to
   `2.331.0`.
 - **No warm pool.** Every job waits for an instance to boot.
 - **Untested against real Brev and GitHub.** The CLI invocations were written
-  from `brev --help`; no live run has been done.
+  from `brev --help`; no live run has been done. The store is covered by tests;
+  the brev and GitHub calls are not.
 
 ## Development
 
@@ -147,5 +179,3 @@ jobs in the same run.
 pixi run go build ./...
 pixi run go vet ./...
 ```
-
-There are no tests yet.

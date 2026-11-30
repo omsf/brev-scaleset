@@ -18,7 +18,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/go-github/v69/github"
@@ -35,6 +34,11 @@ const (
 	// provisionBudget is how long an instance gets to boot and register
 	// before we call the provisioning failed.
 	provisionBudget = 10 * time.Minute
+
+	// staleRowAge is how long a record survives with no matching instance.
+	// It has to exceed provisionBudget, because a record legitimately has no
+	// instance while brev create is still running.
+	staleRowAge = 2 * provisionBudget
 
 	// sweepInterval is how often we reconcile against brev and GitHub.
 	sweepInterval = 5 * time.Minute
@@ -56,15 +60,7 @@ type server struct {
 	brev         string // resolved path to the brev binary
 	instanceType string
 	label        string
-
-	mu sync.Mutex
-	// pending holds jobs we are provisioning right now, so a redelivered
-	// queued event does not start a second instance.
-	pending map[int64]time.Time
-	// tracked maps a job ID to its repository for instances we created. It
-	// only sharpens the sweep; losing it on restart means the sweep can no
-	// longer ask GitHub precise questions about an instance.
-	tracked map[int64]string
+	store        *store
 
 	sem chan struct{}
 }
@@ -75,6 +71,7 @@ func main() {
 	token := flag.String("token", os.Getenv("GITHUB_TOKEN"), "GitHub API token")
 	instanceType := flag.String("type", "g5.xlarge", "brev instance type(s), comma separated for fallback")
 	label := flag.String("label", "brev", "only jobs with this label get a runner")
+	dbPath := flag.String("db", "brev-scaleset.db", "path to the SQLite state file")
 	flag.Parse()
 
 	if *secret == "" {
@@ -92,14 +89,19 @@ func main() {
 		gh = gh.WithAuthToken(*token)
 	}
 
+	st, err := openStore(*dbPath)
+	if err != nil {
+		log.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
 	s := &server{
 		secret:       []byte(*secret),
 		gh:           gh,
 		brev:         brev,
 		instanceType: *instanceType,
 		label:        *label,
-		pending:      make(map[int64]time.Time),
-		tracked:      make(map[int64]string),
+		store:        st,
 		sem:          make(chan struct{}, maxInFlight),
 	}
 
@@ -153,8 +155,20 @@ func (s *server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Ack first: brev create takes minutes and GitHub times out at 10s.
-		if s.beginProvision(jobEvent) {
+		// Recording the job is also the dedup, so a redelivered event is a
+		// no-op rather than a second instance. Only ack once it is recorded:
+		// a 500 here makes GitHub redeliver, which is what we want if the
+		// write failed.
+		added, err := s.store.add(r.Context(), job.GetID(), jobEvent.GetRepo().GetFullName())
+		if err != nil {
+			log.Printf("job %d: %v", job.GetID(), err)
+			http.Error(w, "could not record job", http.StatusInternalServerError)
+			return
+		}
+
+		// Ack before provisioning: brev create takes minutes and GitHub times
+		// out at 10s.
+		if added {
 			s.spawn(provisionBudget, func(ctx context.Context) { s.provision(ctx, jobEvent) })
 		}
 		w.WriteHeader(http.StatusAccepted)
@@ -193,51 +207,11 @@ func (s *server) spawn(timeout time.Duration, fn func(ctx context.Context)) {
 	}()
 }
 
-// beginProvision reports whether this job needs provisioning. GitHub redelivers
-// on any non-2xx, so the same queued event can arrive twice; only the first
-// one provisions.
-func (s *server) beginProvision(ev *github.WorkflowJobEvent) bool {
-	id := ev.GetWorkflowJob().GetID()
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.pending[id]; ok {
-		return false
+// forgetJob drops our record of a job once its instance is gone.
+func (s *server) forgetJob(ctx context.Context, id int64) {
+	if err := s.store.delete(ctx, id); err != nil {
+		log.Printf("job %d: %v", id, err)
 	}
-	s.pending[id] = time.Now()
-	s.tracked[id] = ev.GetRepo().GetFullName()
-	return true
-}
-
-// forgetJob drops all local knowledge of a job once its instance is gone.
-func (s *server) forgetJob(id int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.pending, id)
-	delete(s.tracked, id)
-}
-
-func (s *server) trackedRepo(id int64) (owner, repo string, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	full, ok := s.tracked[id]
-	if !ok {
-		return "", "", false
-	}
-	owner, repo, ok = strings.Cut(full, "/")
-	return owner, repo, ok
-}
-
-func (s *server) pendingSnapshot() map[int64]time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	out := make(map[int64]time.Time, len(s.pending))
-	for id, t := range s.pending {
-		out[id] = t
-	}
-	return out
 }
 
 func (s *server) provision(ctx context.Context, ev *github.WorkflowJobEvent) {
@@ -246,7 +220,11 @@ func (s *server) provision(ctx context.Context, ev *github.WorkflowJobEvent) {
 
 	if err := s.startRunner(ctx, ev); err != nil {
 		log.Printf("job %d: provisioning failed: %v", id, err)
-		s.forgetJob(id)
+		// The record is deliberately kept. brev create can fail after the
+		// instance exists -- its --timeout expiring while the instance is
+		// still booting -- and we cannot tell that apart from failing before
+		// it exists. Keeping the row lets the sweep find and stop the
+		// instance; pruneStaleRows drops the row if none ever appeared.
 		owner, repo, _ := strings.Cut(ev.GetRepo().GetFullName(), "/")
 		s.reportFailure(ctx, owner, repo, job.GetHeadSHA(), id, err)
 		return
@@ -340,7 +318,7 @@ func (s *server) stopInstance(ctx context.Context, id int64) {
 		return
 	}
 	log.Printf("job %d: stopped %s", id, name)
-	s.forgetJob(id)
+	s.forgetJob(ctx, id)
 }
 
 func (s *server) sweepLoop(ctx context.Context) {
@@ -366,48 +344,84 @@ func (s *server) sweep(ctx context.Context) {
 		return
 	}
 
-	pending := s.pendingSnapshot()
-
+	live := make(map[int64]bool, len(names))
 	for _, name := range names {
 		id, ok := jobIDFromName(name)
 		if !ok {
 			continue
 		}
+		live[id] = true
+		s.reconcile(ctx, name, id)
+	}
 
-		owner, repo, tracked := s.trackedRepo(id)
-		if !tracked {
-			// We restarted, or someone created this by hand. Without the repo
-			// we cannot ask GitHub about the job, and guessing risks stopping
-			// a live one, so make noise instead.
-			log.Printf("sweep: %s is not tracked, leaving it alone", name)
+	s.pruneStaleRows(ctx, live)
+}
+
+// reconcile stops the instance behind name if its job is over.
+func (s *server) reconcile(ctx context.Context, name string, id int64) {
+	inst, known, err := s.store.get(ctx, id)
+	if err != nil {
+		log.Printf("sweep: job %d: %v", id, err)
+		return
+	}
+	if !known {
+		// Created before this database existed, or by hand. Without the repo
+		// we cannot ask GitHub about the job, and guessing risks stopping a
+		// live one, so make noise instead.
+		log.Printf("sweep: %s has no stored repo, leaving it alone", name)
+		return
+	}
+
+	owner, repo, ok := strings.Cut(inst.repo, "/")
+	if !ok {
+		log.Printf("sweep: job %d: bad repo %q", id, inst.repo)
+		return
+	}
+
+	job, _, err := s.gh.Actions.GetWorkflowJobByID(ctx, owner, repo, id)
+	if err != nil {
+		log.Printf("sweep: job %d: %v", id, err)
+		return
+	}
+
+	switch job.GetStatus() {
+	case "in_progress":
+		// Working, nothing to do.
+
+	case "queued":
+		// Either the runner has not registered yet, or it never will.
+		// started is persisted, so this deadline survives a restart.
+		if time.Since(inst.started) < provisionBudget {
+			return
+		}
+		log.Printf("sweep: job %d still queued after %s, giving up", id, provisionBudget)
+		s.reportFailure(ctx, owner, repo, job.GetHeadSHA(), id,
+			fmt.Errorf("no runner registered within %s", provisionBudget))
+		s.stopInstance(ctx, id)
+
+	default:
+		log.Printf("sweep: job %d is %s, stopping %s", id, job.GetStatus(), name)
+		s.stopInstance(ctx, id)
+	}
+}
+
+// pruneStaleRows drops records whose instance never appeared. brev create can
+// fail before the instance exists or after, and the two are indistinguishable
+// from here, so provisioning keeps the row and this is what eventually cleans
+// up the case where nothing was created.
+func (s *server) pruneStaleRows(ctx context.Context, live map[int64]bool) {
+	rows, err := s.store.list(ctx)
+	if err != nil {
+		log.Printf("sweep: %v", err)
+		return
+	}
+
+	for _, inst := range rows {
+		if live[inst.jobID] || time.Since(inst.started) < staleRowAge {
 			continue
 		}
-
-		job, _, err := s.gh.Actions.GetWorkflowJobByID(ctx, owner, repo, id)
-		if err != nil {
-			log.Printf("sweep: job %d: %v", id, err)
-			continue
-		}
-
-		switch job.GetStatus() {
-		case "in_progress":
-			// Working, nothing to do.
-
-		case "queued":
-			// Either the runner has not registered yet, or it never will.
-			started, ok := pending[id]
-			if !ok || time.Since(started) < provisionBudget {
-				continue
-			}
-			log.Printf("sweep: job %d still queued after %s, giving up", id, provisionBudget)
-			s.reportFailure(ctx, owner, repo, job.GetHeadSHA(), id,
-				fmt.Errorf("no runner registered within %s", provisionBudget))
-			s.stopInstance(ctx, id)
-
-		default:
-			log.Printf("sweep: job %d is %s, stopping %s", id, job.GetStatus(), name)
-			s.stopInstance(ctx, id)
-		}
+		log.Printf("sweep: job %d has had no instance for %s, dropping the record", inst.jobID, staleRowAge)
+		s.forgetJob(ctx, inst.jobID)
 	}
 }
 

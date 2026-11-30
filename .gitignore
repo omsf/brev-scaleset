@@ -1,4 +1,10 @@
 brev-scaleset
+
 # pixi environments
 .pixi/*
 !.pixi/config.toml
+
+# sqlite state (WAL mode leaves -wal and -shm alongside)
+*.db
+*.db-wal
+*.db-shm
