@@ -6,6 +6,7 @@ platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
 version = "0.1.0"
 
 [tasks]
+test = "go test ./..."
 
 [dependencies]
 go = ">=1.27.4,<2"
