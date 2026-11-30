@@ -1,6 +1,6 @@
 module brev-scaleset
 
-go 1.22.0
+go 1.27.4
 
 require github.com/google/go-github/v69 v69.2.0
 

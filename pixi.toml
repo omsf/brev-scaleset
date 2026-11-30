@@ -1,0 +1,11 @@
+[workspace]
+authors = ["Ethan Holz <ethan.holz@omsf.io>"]
+channels = ["conda-forge"]
+name = "brev-scaleset"
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+version = "0.1.0"
+
+[tasks]
+
+[dependencies]
+go = ">=1.27.4,<2"

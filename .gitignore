@@ -1,1 +1,4 @@
 brev-scaleset
+# pixi environments
+.pixi/*
+!.pixi/config.toml
