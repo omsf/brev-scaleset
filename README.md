@@ -1,0 +1,151 @@
+# brev-scaleset
+
+Provisions one [Brev](https://brev.nvidia.com) instance per queued GitHub Actions
+job, and tears it down when the job finishes.
+
+> The name is a placeholder — the project is being renamed.
+
+## What it does
+
+It listens for GitHub `workflow_job` webhooks. When a job is queued on a runner
+label it owns, it mints a one-shot JIT runner config, boots a Brev instance with
+that config baked into its startup script, and stops the instance once the job
+completes.
+
+```
+workflow_job: queued ──> generate-jitconfig ──> brev create brev-job-<id>
+                                                        │
+                                          runner registers, job runs
+                                                        │
+workflow_job: completed ───────────────────────> brev stop brev-job-<id>
+```
+
+One instance per job. Jobs pay the full boot time, which is minutes — this is
+not a warm pool.
+
+## How it works
+
+Webhooks are the fast path, not the truth. Deliveries get missed and the process
+can restart mid-provision, so nothing learned from a webhook is assumed
+complete. Every five minutes a sweep re-derives the real state:
+
+1. `brev ls` lists instances; those named `brev-job-*` are ours.
+2. The job ID in the name identifies the job, so the sweep asks GitHub whether
+   that job is still queued or running.
+3. Anything finished gets stopped.
+
+The job ID in the instance name is the key everything reconciles on, which is
+why there is no database.
+
+### Webhook actions
+
+`workflow_job` has exactly four actions, and only one of them does work:
+
+| `action` | meaning | behavior |
+|---|---|---|
+| `queued` | the job can be taken right now | provision, `202` |
+| `in_progress` | a runner picked it up | log only, `204` |
+| `completed` | the job is over | stop the instance, `204` |
+| `waiting` | protection rules are holding it | ignore, `204` |
+
+`waiting` means the job is blocked on required reviewers or a wait timer, so a
+runner would not help. `in_progress` and `completed` are the only signals that
+provisioning worked — there is no API to set a job's status, because that
+belongs to the runner.
+
+The handler always acks before doing work: `brev create` takes minutes and
+GitHub times out at 10 seconds.
+
+## Requirements
+
+- [pixi](https://pixi.sh) for the Go toolchain (or any Go ≥ 1.27.4)
+- The `brev` CLI, logged in (`brev login`)
+- A GitHub token with, at minimum:
+  - **Actions: write** — to generate JIT runner configs
+  - **Checks: write** — to report provisioning failures
+- A URL GitHub can reach, to deliver webhooks to
+
+## Usage
+
+```sh
+pixi run go run . \
+  -secret "$GITHUB_WEBHOOK_SECRET" \
+  -token  "$GITHUB_TOKEN" \
+  -label  brev \
+  -type   g5.xlarge
+```
+
+| flag | default | meaning |
+|---|---|---|
+| `-addr` | `:8080` | listen address |
+| `-secret` | `$GITHUB_WEBHOOK_SECRET` | webhook secret; required |
+| `-token` | `$GITHUB_TOKEN` | GitHub API token |
+| `-label` | `brev` | only jobs with this runner label get an instance |
+| `-type` | `g5.xlarge` | Brev instance type(s), comma separated for fallback |
+
+The webhook endpoint is `POST /webhook`.
+
+## Setup
+
+### 1. Point a webhook at it
+
+On the repository or organization, add a webhook:
+
+- **Payload URL** — `https://your-host/webhook`
+- **Content type** — `application/json`
+- **Secret** — the same value as `-secret`
+- **Events** — *Workflow jobs* only
+
+### 2. Label your jobs
+
+A job only gets an instance if its `runs-on` includes the configured label.
+Without this filter every `ubuntu-latest` job in the repo would get one.
+
+```yaml
+jobs:
+  test:
+    runs-on: [self-hosted, linux, brev]
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+```
+
+The runner is created with the job's own labels, so it always matches the job it
+was created for.
+
+## Failure handling
+
+A job that never gets a runner is reported as a `timed_out` check run on the
+commit, and its instance is stopped. Two paths lead there:
+
+- `brev create` or `generate-jitconfig` fails outright
+- the instance comes up but the job is still `queued` after 10 minutes
+
+The job itself stays queued either way. Cancelling the run is the only way to
+clear it, and it is not done automatically because it would also kill sibling
+jobs in the same run.
+
+## Limitations
+
+- **Restarts lose track of running instances.** The job-to-repository mapping is
+  in memory, so after a restart the sweep finds `brev-job-*` instances it cannot
+  identify and logs them rather than stopping them. Teardown via the `completed`
+  webhook still works across restarts.
+- **A missed `queued` webhook is not recovered.** The sweep handles finished
+  jobs, not missing ones. The job sits visibly queued.
+- **Only `linux-x64` runners.** The startup script fetches the `linux-x64`
+  actions-runner build unconditionally.
+- **Runner group is hardcoded** to `1` (Default), and the runner version to
+  `2.331.0`.
+- **No warm pool.** Every job waits for an instance to boot.
+- **Untested against real Brev and GitHub.** The CLI invocations were written
+  from `brev --help`; no live run has been done.
+
+## Development
+
+```sh
+pixi run go build ./...
+pixi run go vet ./...
+```
+
+There are no tests yet.
