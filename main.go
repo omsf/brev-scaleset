@@ -84,6 +84,14 @@ func main() {
 		log.Fatal("brev not found in PATH")
 	}
 
+	// brev inherits our environment, so setting BREV_API_KEY is all that is
+	// needed to authenticate it. Without one it falls back to the CLI's stored
+	// login, which exists in development but not on a deployed host -- there,
+	// every brev call fails with an authentication error.
+	if os.Getenv("BREV_API_KEY") == "" {
+		log.Print("warning: BREV_API_KEY is not set, falling back to the brev CLI's stored login")
+	}
+
 	gh := github.NewClient(nil)
 	if *token != "" {
 		gh = gh.WithAuthToken(*token)

@@ -67,7 +67,9 @@ GitHub times out at 10 seconds.
 ## Requirements
 
 - [pixi](https://pixi.sh) for the Go toolchain (or any Go ≥ 1.27.4)
-- The `brev` CLI, logged in (`brev login`)
+- The `brev` CLI, plus a Brev API key in the environment as `BREV_API_KEY`.
+  Every `brev` invocation inherits it, so no `brev login` is needed. Without
+  one, the CLI's stored login is used and a warning is logged at startup.
 - A GitHub token with, at minimum:
   - **Actions: write** — to generate JIT runner configs
   - **Checks: write** — to report provisioning failures
@@ -81,6 +83,7 @@ pixi run go run . \
   -token  "$GITHUB_TOKEN" \
   -label  brev \
   -type   g5.xlarge
+# BREV_API_KEY is read from the environment, not passed as a flag.
 ```
 
 | flag | default | meaning |
