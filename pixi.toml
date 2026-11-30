@@ -9,3 +9,4 @@ version = "0.1.0"
 
 [dependencies]
 go = ">=1.27.4,<2"
+brev = ">=0.6.337,<0.7"
