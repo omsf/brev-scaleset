@@ -8,6 +8,15 @@ version = "0.1.0"
 [tasks]
 test = "go test ./..."
 
-[dependencies]
+# Go is only needed to build. Keeping it out of the runtime environment saves
+# 271MB of the 316MB environment in the shipped image.
+[feature.dev.dependencies]
 go = ">=1.27.4,<2"
+
+[feature.runtime.dependencies]
 brev = ">=0.6.337,<0.7"
+
+[environments]
+# default carries both, so `pixi run go run .` keeps working locally.
+default = { features = ["dev", "runtime"], solve-group = "default" }
+prod = { features = ["runtime"], solve-group = "default" }
