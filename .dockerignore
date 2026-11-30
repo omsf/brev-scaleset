@@ -1,0 +1,14 @@
+# The host's pixi environment is the wrong platform and 316MB. It must not
+# reach the build stage, where `COPY . .` would otherwise overwrite the
+# container's own environment.
+.pixi/
+
+# SCM and editor state
+.git/
+.jj/
+
+# Local state and build output
+*.db
+*.db-wal
+*.db-shm
+brev-scaleset

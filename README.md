@@ -125,6 +125,37 @@ jobs:
 The runner is created with the job's own labels, so it always matches the job it
 was created for.
 
+## Docker
+
+```sh
+container build -t brev-scaleset .   # or: docker build -t brev-scaleset .
+```
+
+Multi-stage, built on the [pixi image](https://github.com/prefix-dev/pixi-docker).
+The build stage uses the `default` environment for the Go toolchain; the runtime
+stage copies only `prod`, which holds brev alone. That split is the point: Go is
+271MB of the default environment's 316MB, and `prod` is 36MB.
+
+The runtime entrypoint is pixi's `shell-hook`, which activates `prod` so `brev`
+is on `PATH` for the service to exec. The environment has to stay at
+`/app/.pixi/envs/prod`, because the hook hardcodes that prefix.
+
+`GITHUB_WEBHOOK_SECRET`, `GITHUB_TOKEN` and `BREV_API_KEY` all come from the
+environment, so the default command needs no flags beyond the database path:
+
+```sh
+container run -p 8080:8080 \
+  -e GITHUB_WEBHOOK_SECRET=... \
+  -e GITHUB_TOKEN=... \
+  -e BREV_API_KEY=... \
+  -v brev-state:/data \
+  brev-scaleset /app/brev-scaleset -db /data/brev-scaleset.db
+```
+
+That volume is not optional: without it the state file lives in the container's
+writable layer and is lost on every deploy, which is exactly the restart case the
+`prod`-less state file is meant to survive. See [Persistence](#persistence).
+
 ## Failure handling
 
 A job that never gets a runner is reported as a `timed_out` check run on the
