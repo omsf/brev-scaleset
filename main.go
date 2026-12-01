@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -457,18 +458,26 @@ func (s *server) pruneStaleRows(ctx context.Context, live map[int64]bool) {
 	}
 }
 
-// brevInstances lists our instances. Piped stdout is instance names, one per
-// line, which is what makes the name usable as a key.
+// brevInstances lists our instances using structured output, not the CLI table.
 func (s *server) brevInstances(ctx context.Context) ([]string, error) {
-	out, err := exec.CommandContext(ctx, s.brev, "ls").Output()
+	out, err := exec.CommandContext(ctx, s.brev, "ls", "--json").Output()
 	if err != nil {
 		return nil, fmt.Errorf("brev ls: %w", err)
 	}
 
+	var result struct {
+		Workspaces []struct {
+			Name string `json:"name"`
+		} `json:"workspaces"`
+	}
+	if err := json.Unmarshal(out, &result); err != nil {
+		return nil, fmt.Errorf("decode brev ls: %w", err)
+	}
+
 	var names []string
-	for _, line := range strings.Split(string(out), "\n") {
-		if name := strings.TrimSpace(line); strings.HasPrefix(name, brevPrefix) {
-			names = append(names, name)
+	for _, workspace := range result.Workspaces {
+		if strings.HasPrefix(workspace.Name, brevPrefix) {
+			names = append(names, workspace.Name)
 		}
 	}
 	return names, nil
