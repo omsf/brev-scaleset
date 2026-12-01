@@ -286,11 +286,11 @@ func (s *server) startRunner(ctx context.Context, ev *github.WorkflowJobEvent) e
 func startupScript(jitConfig string) string {
 	return fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
-cd /tmp
+umask 077
+cd "$(mktemp -d "${TMPDIR:-/tmp}/brev-runner.XXXXXX")"
 curl -fsSLO https://github.com/actions/runner/releases/download/v%s/actions-runner-linux-x64-%s.tar.gz
 tar xzf actions-runner-linux-x64-%s.tar.gz
-./config.sh --jitconfig %q --unattended
-./run.sh
+./run.sh --jitconfig %q
 `, runnerVersion, runnerVersion, runnerVersion, jitConfig)
 }
 
