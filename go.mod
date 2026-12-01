@@ -1,4 +1,4 @@
-module brev-scaleset
+module briefly
 
 go 1.27.4
 

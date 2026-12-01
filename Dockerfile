@@ -9,7 +9,7 @@ COPY pixi.toml pixi.lock ./
 RUN pixi install --locked --all
 
 COPY . .
-RUN pixi run -e default go build -o /app/brev-scaleset .
+RUN pixi run -e default go build -o /app/briefly .
 
 # The hook activates the environment, which is what puts brev on PATH and sets
 # up conda's library paths. The trailing exec hands it the container's command.
@@ -26,11 +26,11 @@ RUN apt-get update \
 # The prefix has to stay /app/.pixi/envs/prod. The hook hardcodes it, and conda
 # libraries are located relative to it.
 COPY --from=build /app/.pixi/envs/prod /app/.pixi/envs/prod
-COPY --from=build /app/brev-scaleset /app/brev-scaleset
+COPY --from=build /app/briefly /app/briefly
 COPY --from=build /shell-hook.sh /shell-hook.sh
 
 WORKDIR /app
 EXPOSE 8080
 
 ENTRYPOINT ["/bin/bash", "/shell-hook.sh"]
-CMD ["/app/brev-scaleset"]
+CMD ["/app/briefly"]

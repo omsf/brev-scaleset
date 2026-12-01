@@ -1,9 +1,9 @@
-# brev-scaleset
+# Briefly
+
+**Brev runners, just for the job.**
 
 Provisions one [Brev](https://brev.nvidia.com) instance per queued GitHub Actions
 job, and tears it down when the job finishes.
-
-> The name is a placeholder — the project is being renamed.
 
 ## What it does
 
@@ -98,6 +98,9 @@ pixi run go run . \
 
 The webhook endpoint is `POST /webhook`.
 
+The default database filename remains `brev-scaleset.db` so existing installations
+keep their job records after the rename. Use `-db` to choose a different path.
+
 ## Setup
 
 ### 1. Point a webhook at it
@@ -129,7 +132,7 @@ was created for.
 ## Docker
 
 ```sh
-container build -t brev-scaleset .   # or: docker build -t brev-scaleset .
+container build -t briefly .   # or: docker build -t briefly .
 ```
 
 Multi-stage, built on the [pixi image](https://github.com/prefix-dev/pixi-docker).
@@ -150,7 +153,7 @@ container run -p 8080:8080 \
   -e GITHUB_TOKEN=... \
   -e BREV_API_KEY=... \
   -v brev-state:/data \
-  brev-scaleset /app/brev-scaleset -db /data/brev-scaleset.db
+  briefly /app/briefly -db /data/brev-scaleset.db
 ```
 
 That volume is not optional: without it the state file lives in the container's

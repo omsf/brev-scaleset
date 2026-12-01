@@ -1,4 +1,4 @@
-// Command brev-scaleset receives GitHub workflow_job webhooks and provisions
+// Command briefly receives GitHub workflow_job webhooks and provisions
 // one Brev instance per queued job.
 //
 // Webhooks are the fast path, not the truth: deliveries get missed and the
@@ -72,6 +72,7 @@ func main() {
 	token := flag.String("token", os.Getenv("GITHUB_TOKEN"), "GitHub API token")
 	instanceType := flag.String("type", "g5.xlarge", "brev instance type(s), comma separated for fallback")
 	label := flag.String("label", "brev", "only jobs with this label get a runner")
+	// Keep the legacy filename so the rename does not orphan existing job records.
 	dbPath := flag.String("db", "brev-scaleset.db", "path to the SQLite state file")
 	flag.Parse()
 
