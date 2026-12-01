@@ -209,9 +209,6 @@ the same runner.
 - **Runner group is hardcoded** to `1` (Default), and the runner version to
   `2.338.2`.
 - **No warm pool.** Every job waits for an instance to boot.
-- **Untested against real Brev and GitHub.** The CLI invocations were written
-  from `brev --help`; no live run has been done. The store is covered by tests;
-  the brev and GitHub calls are not.
 
 ## Development
 
