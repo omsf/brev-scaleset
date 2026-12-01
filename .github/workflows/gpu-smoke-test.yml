@@ -1,0 +1,14 @@
+name: GPU smoke test
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  nvidia-smi:
+    runs-on: [self-hosted, linux, brev]
+    timeout-minutes: 5
+    steps:
+      - name: Check NVIDIA GPU
+        run: nvidia-smi
