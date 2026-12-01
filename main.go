@@ -234,7 +234,7 @@ func (s *server) provision(ctx context.Context, ev *github.WorkflowJobEvent) {
 		// it exists. Keeping the row lets the sweep find and stop the
 		// instance; pruneStaleRows drops the row if none ever appeared.
 		owner, repo, _ := strings.Cut(ev.GetRepo().GetFullName(), "/")
-		s.reportFailure(ctx, owner, repo, job.GetHeadSHA(), id, err)
+		s.failJob(ctx, owner, repo, job, err)
 		return
 	}
 	log.Printf("job %d: instance %s up, waiting for it to register", id, instanceName(id))
@@ -294,10 +294,34 @@ tar xzf actions-runner-linux-x64-%s.tar.gz
 `, runnerVersion, runnerVersion, runnerVersion, jitConfig)
 }
 
+// failJob cancels the run and records why on the commit.
+//
+// Cancelling is the only way to clear a job that no runner will ever pick up:
+// a job's status belongs to the runner, so there is no API to fail it directly.
+// This cancels the whole run, sibling jobs included, which is accepted -- the
+// alternative is a job that sits queued forever.
+func (s *server) failJob(ctx context.Context, owner, repo string, job *github.WorkflowJob, cause error) {
+	s.cancelRun(ctx, owner, repo, job)
+	s.reportFailure(ctx, owner, repo, job, cause)
+}
+
+func (s *server) cancelRun(ctx context.Context, owner, repo string, job *github.WorkflowJob) {
+	runID := job.GetRunID()
+	if runID == 0 {
+		return
+	}
+
+	if _, err := s.gh.Actions.CancelWorkflowRunByID(ctx, owner, repo, runID); err != nil {
+		log.Printf("job %d: cancel run %d: %v", job.GetID(), runID, err)
+		return
+	}
+	log.Printf("job %d: cancelled run %d", job.GetID(), runID)
+}
+
 // reportFailure surfaces provisioning failures on the commit, since there is
 // no API to set a workflow job's own status -- that belongs to the runner.
-func (s *server) reportFailure(ctx context.Context, owner, repo, headSHA string, jobID int64, cause error) {
-	if owner == "" || repo == "" || headSHA == "" {
+func (s *server) reportFailure(ctx context.Context, owner, repo string, job *github.WorkflowJob, cause error) {
+	if owner == "" || repo == "" || job.GetHeadSHA() == "" {
 		return
 	}
 
@@ -305,7 +329,7 @@ func (s *server) reportFailure(ctx context.Context, owner, repo, headSHA string,
 	// completed_at.
 	_, _, err := s.gh.Checks.CreateCheckRun(ctx, owner, repo, github.CreateCheckRunOptions{
 		Name:        "brev runner",
-		HeadSHA:     headSHA,
+		HeadSHA:     job.GetHeadSHA(),
 		Status:      github.Ptr("completed"),
 		Conclusion:  github.Ptr("timed_out"),
 		CompletedAt: &github.Timestamp{Time: time.Now()},
@@ -315,7 +339,7 @@ func (s *server) reportFailure(ctx context.Context, owner, repo, headSHA string,
 		},
 	})
 	if err != nil {
-		log.Printf("job %d: check run: %v", jobID, err)
+		log.Printf("job %d: check run: %v", job.GetID(), err)
 	}
 }
 
@@ -403,7 +427,7 @@ func (s *server) reconcile(ctx context.Context, name string, id int64) {
 			return
 		}
 		log.Printf("sweep: job %d still queued after %s, giving up", id, provisionBudget)
-		s.reportFailure(ctx, owner, repo, job.GetHeadSHA(), id,
+		s.failJob(ctx, owner, repo, job,
 			fmt.Errorf("no runner registered within %s", provisionBudget))
 		s.stopInstance(ctx, id)
 

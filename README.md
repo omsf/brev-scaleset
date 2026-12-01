@@ -71,7 +71,7 @@ GitHub times out at 10 seconds.
   Every `brev` invocation inherits it, so no `brev login` is needed. Without
   one, the CLI's stored login is used and a warning is logged at startup.
 - A GitHub token with, at minimum:
-  - **Actions: write** — to generate JIT runner configs
+  - **Actions: write** — to generate JIT runner configs and cancel runs
   - **Checks: write** — to report provisioning failures
 - A URL GitHub can reach, to deliver webhooks to
 
@@ -158,15 +158,20 @@ writable layer and is lost on every deploy, which is exactly the restart case th
 
 ## Failure handling
 
-A job that never gets a runner is reported as a `timed_out` check run on the
-commit, and its instance is stopped. Two paths lead there:
+A job that never gets a runner has its run cancelled, and its instance is
+stopped. Two paths lead there:
 
 - `brev create` or `generate-jitconfig` fails outright
 - the instance comes up but the job is still `queued` after 10 minutes
 
-The job itself stays queued either way. Cancelling the run is the only way to
-clear it, and it is not done automatically because it would also kill sibling
-jobs in the same run.
+Cancelling is the only way to clear such a job. Its status belongs to the
+runner, so there is no API to fail it directly, and no runner will ever arrive
+to move it — it would sit queued forever. A `timed_out` check run on the commit
+records why.
+
+**Cancelling a run cancels its sibling jobs too.** That is accepted here: a run
+with one stuck job is not going to finish on its own. If your workflows put
+unrelated jobs in the same run, this is the behaviour to reconsider.
 
 ## Persistence
 
