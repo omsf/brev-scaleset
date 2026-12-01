@@ -1,5 +1,9 @@
 brev-scaleset
 
+# local Fly deployment configuration
+/fly.toml
+/.github/workflows/fly-deploy.yml
+
 # pixi environments
 .pixi/*
 !.pixi/config.toml
