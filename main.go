@@ -190,7 +190,7 @@ func (s *server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 
 	case "completed":
-		s.spawn(provisionBudget, func(ctx context.Context) { s.stopInstance(ctx, job.GetID()) })
+		s.spawn(provisionBudget, func(ctx context.Context) { s.deleteInstance(ctx, job.GetID()) })
 		w.WriteHeader(http.StatusNoContent)
 
 	default:
@@ -231,7 +231,7 @@ func (s *server) provision(ctx context.Context, ev *github.WorkflowJobEvent) {
 		// The record is deliberately kept. brev create can fail after the
 		// instance exists -- its --timeout expiring while the instance is
 		// still booting -- and we cannot tell that apart from failing before
-		// it exists. Keeping the row lets the sweep find and stop the
+		// it exists. Keeping the row lets the sweep find and delete the
 		// instance; pruneStaleRows drops the row if none ever appeared.
 		owner, repo, _ := strings.Cut(ev.GetRepo().GetFullName(), "/")
 		s.failJob(ctx, owner, repo, job, err)
@@ -343,13 +343,13 @@ func (s *server) reportFailure(ctx context.Context, owner, repo string, job *git
 	}
 }
 
-func (s *server) stopInstance(ctx context.Context, id int64) {
+func (s *server) deleteInstance(ctx context.Context, id int64) {
 	name := instanceName(id)
-	if err := s.brevStop(ctx, name); err != nil {
-		log.Printf("job %d: stop %s: %v", id, name, err)
+	if err := s.brevDelete(ctx, name); err != nil {
+		log.Printf("job %d: delete %s: %v", id, name, err)
 		return
 	}
-	log.Printf("job %d: stopped %s", id, name)
+	log.Printf("job %d: deleted %s", id, name)
 	s.forgetJob(ctx, id)
 }
 
@@ -367,7 +367,7 @@ func (s *server) sweepLoop(ctx context.Context) {
 	}
 }
 
-// sweep is the correctness path. It stops instances whose job is over and
+// sweep is the correctness path. It deletes instances whose job is over and
 // reports provisioning that never produced a runner.
 func (s *server) sweep(ctx context.Context) {
 	names, err := s.brevInstances(ctx)
@@ -389,7 +389,7 @@ func (s *server) sweep(ctx context.Context) {
 	s.pruneStaleRows(ctx, live)
 }
 
-// reconcile stops the instance behind name if its job is over.
+// reconcile deletes the instance behind name if its job is over.
 func (s *server) reconcile(ctx context.Context, name string, id int64) {
 	inst, known, err := s.store.get(ctx, id)
 	if err != nil {
@@ -398,7 +398,7 @@ func (s *server) reconcile(ctx context.Context, name string, id int64) {
 	}
 	if !known {
 		// Created before this database existed, or by hand. Without the repo
-		// we cannot ask GitHub about the job, and guessing risks stopping a
+		// we cannot ask GitHub about the job, and guessing risks deleting a
 		// live one, so make noise instead.
 		log.Printf("sweep: %s has no stored repo, leaving it alone", name)
 		return
@@ -429,11 +429,11 @@ func (s *server) reconcile(ctx context.Context, name string, id int64) {
 		log.Printf("sweep: job %d still queued after %s, giving up", id, provisionBudget)
 		s.failJob(ctx, owner, repo, job,
 			fmt.Errorf("no runner registered within %s", provisionBudget))
-		s.stopInstance(ctx, id)
+		s.deleteInstance(ctx, id)
 
 	default:
-		log.Printf("sweep: job %d is %s, stopping %s", id, job.GetStatus(), name)
-		s.stopInstance(ctx, id)
+		log.Printf("sweep: job %d is %s, deleting %s", id, job.GetStatus(), name)
+		s.deleteInstance(ctx, id)
 	}
 }
 
@@ -486,9 +486,9 @@ func (s *server) brevCreate(ctx context.Context, name, scriptPath string) error 
 	return nil
 }
 
-func (s *server) brevStop(ctx context.Context, name string) error {
-	if out, err := exec.CommandContext(ctx, s.brev, "stop", name).CombinedOutput(); err != nil {
-		return fmt.Errorf("brev stop: %w: %s", err, strings.TrimSpace(string(out)))
+func (s *server) brevDelete(ctx context.Context, name string) error {
+	if out, err := exec.CommandContext(ctx, s.brev, "delete", name).CombinedOutput(); err != nil {
+		return fmt.Errorf("brev delete: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

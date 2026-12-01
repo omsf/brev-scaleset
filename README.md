@@ -9,7 +9,7 @@ job, and tears it down when the job finishes.
 
 It listens for GitHub `workflow_job` webhooks. When a job is queued on a runner
 label it owns, it mints a one-shot JIT runner config, boots a Brev instance with
-that config baked into its startup script, and stops the instance once the job
+that config baked into its startup script, and deletes the instance once the job
 completes.
 
 ```
@@ -17,11 +17,12 @@ workflow_job: queued ──> generate-jitconfig ──> brev create brev-job-<id
                                                         │
                                           runner registers, job runs
                                                         │
-workflow_job: completed ───────────────────────> brev stop brev-job-<id>
+workflow_job: completed ───────────────────────> brev delete brev-job-<id>
 ```
 
 One instance per job. Jobs pay the full boot time, which is minutes — this is
-not a warm pool.
+not a warm pool. Cleanup permanently deletes the workspace and its associated
+volumes; do not store anything there that needs to survive the job.
 
 ## How it works
 
@@ -32,7 +33,7 @@ complete. Every five minutes a sweep re-derives the real state:
 1. `brev ls` lists instances; those named `brev-job-*` are ours.
 2. The job ID in the name identifies the job, so the sweep asks GitHub whether
    that job is still queued or running.
-3. Anything finished gets stopped.
+3. Anything finished gets deleted.
 
 The job ID in the instance name is the key everything reconciles on. The only
 state kept is which jobs have instances and which repository each belongs to —
@@ -53,7 +54,7 @@ running instance.
 |---|---|---|
 | `queued` | the job can be taken right now | provision, `202` |
 | `in_progress` | a runner picked it up | log only, `204` |
-| `completed` | the job is over | stop the instance, `204` |
+| `completed` | the job is over | delete the instance, `204` |
 | `waiting` | protection rules are holding it | ignore, `204` |
 
 `waiting` means the job is blocked on required reviewers or a wait timer, so a
@@ -159,7 +160,7 @@ writable layer and is lost on every deploy, which is exactly the restart case th
 ## Failure handling
 
 A job that never gets a runner has its run cancelled, and its instance is
-stopped. Two paths lead there:
+deleted. Two paths lead there:
 
 - `brev create` or `generate-jitconfig` fails outright
 - the instance comes up but the job is still `queued` after 10 minutes
@@ -199,7 +200,7 @@ the same runner.
 - **A missed `queued` webhook is not recovered.** The sweep handles finished
   jobs, not missing ones. The job sits visibly queued.
 - **A `brev create` that fails after the instance exists leaves the record in
-  place** until the sweep finds and stops the instance, or drops the record
+  place** until the sweep finds and deletes the instance, or drops the record
   after 20 minutes if nothing was ever created. Both are intentional: the two
   cases are indistinguishable from here, and keeping the record is what lets
   the sweep clean up an orphan.
