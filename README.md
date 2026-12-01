@@ -207,7 +207,7 @@ the same runner.
 - **Only `linux-x64` runners.** The startup script fetches the `linux-x64`
   actions-runner build unconditionally.
 - **Runner group is hardcoded** to `1` (Default), and the runner version to
-  `2.331.0`.
+  `2.338.2`.
 - **No warm pool.** Every job waits for an instance to boot.
 - **Untested against real Brev and GitHub.** The CLI invocations were written
   from `brev --help`; no live run has been done. The store is covered by tests;

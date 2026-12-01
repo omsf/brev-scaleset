@@ -49,7 +49,7 @@ const (
 	maxInFlight = 4
 
 	// runnerVersion is the actions/runner release the startup script fetches.
-	runnerVersion = "2.331.0"
+	runnerVersion = "2.338.2"
 
 	// defaultRunnerGroup is the "Default" runner group.
 	defaultRunnerGroup = 1
